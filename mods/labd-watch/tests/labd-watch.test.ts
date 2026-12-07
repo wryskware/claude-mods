@@ -41,7 +41,12 @@ type World = {
   status: (string | undefined)[]
   idle: boolean
   agents: { id: string; status: string }[]
+  /** labd's events.jsonl, one JSON line each; undefined: no such file. */
+  events?: string[]
 }
+
+const EVENTS = '/home/u/.local/state/labd/events.jsonl'
+const eventsText = (w: World) => (w.events ?? []).map(line => `${line}\n`).join('')
 
 /** Answers every `$` call the mod makes, as the engine and the host would. */
 function world(on: On, store: Record<string, unknown> = {}, init: Partial<World> = {}) {
@@ -84,8 +89,17 @@ function world(on: On, store: Record<string, unknown> = {}, init: Partial<World>
     return { value: { exitCode: 0, stdout: JSON.stringify(rows), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('fs.exists', () => ({ value: false }))
-  on('fs.stat', () => ({ deny: 'ENOENT' }))
-  on('fs.read', () => ({ deny: 'ENOENT' }))
+  on('fs.stat', (_, e) =>
+    e.path === EVENTS && w.events
+      ? { value: { kind: 'file' as const, size: eventsText(w).length, mtimeMs: 0, isLink: false } as never }
+      : { deny: 'ENOENT' },
+  )
+  on('fs.read', (_, e) => {
+    if (e.path !== EVENTS || !w.events) return { deny: 'ENOENT' }
+    const text = eventsText(w) // ASCII: bytes and characters agree
+    const from = e.offset ?? 0
+    return { value: text.slice(from, e.length !== undefined ? from + e.length : undefined) }
+  })
   on('session.id', () => ({ value: SESSION }))
   on('session.cwd', () => ({ value: '/repo' }))
   on('session.repo', () => ({ value: { root: '/repo', remote: null, internal: false, name: null } }))
@@ -287,4 +301,143 @@ test('lab status failing or timing out does not throw and alerts nothing', async
   const ran = await $.tool.call({ tool: 'Bash', command: 'lab submit jobs/bench.json' })
   expect(ran.context).toBeUndefined()
   expect(await $.command.run({ command: 'labd', args: '' } as never)).toHaveProperty('text')
+})
+
+// Running jobs gone wrong: overrun, idle, test-failed (labd's new events and status fields),
+// and the mod's own est_h check on a labd without them.
+
+const ev = (o: Record<string, unknown>) => JSON.stringify({ job: ID, task: 'test', host: 'desktop', ...o })
+const running = (more: Record<string, unknown> = {}, spec: Record<string, unknown> = {}) =>
+  row(ID, 'running', { started: T0 / 1000, out: '/runs/lab/x', ...more }, spec)
+
+test('each running-job event alerts its subagent once per kind and level', async ($, on) => {
+  const { w, clock, session, kept } = world(on, { [`job:${ID}`]: tracked({ agentId: 'a1' }) }, {
+    active: [running()],
+    agents: [{ id: 'a1', status: 'running' }],
+    events: [],
+  })
+  await start($)
+  await clock.settle()
+  expect(alerts(session, 'a1')).toHaveLength(0)
+
+  w.events!.push(
+    ev({ event: 'overrun', ran_s: 7200, expected_s: 3000, level: 1, basis: 'est_h' }),
+    ev({ event: 'idle', idle_s: 900, level: 1, what: 'gpu' }),
+    ev({ event: 'test-failed', first: 'test sim::tick_order ... FAILED' }),
+  )
+  await clock.advance(2 * MIN)
+  const sent = alerts(session, 'a1')
+  expect(sent).toHaveLength(1) // one message for the pass
+  const text = sent[0]!
+  expect(text).toContain(`Job ${ID} (task test on desktop) has run 2 h against an expected 50 min`)
+  expect(text).toContain('it has run 2.4 times its expected time: check its log in /runs/lab/x for progress')
+  expect(text).toContain('has been idle for 15 min')
+  expect(text).toContain('it holds a graphics card and is not using it: check it is not hung; cancel or fix it')
+  expect(text).toContain('test sim::tick_order ... FAILED')
+  expect(text).toContain('a test has already failed: read the log in /runs/lab/x now; cancel the job if the rest of the run no longer matters')
+  expect(alerts(session)).toHaveLength(0)
+  expect(w.prompts).toHaveLength(0)
+  expect((kept.get(`job:${ID}`) as { reported: string[] }).reported.sort()).toEqual(['idle:1', 'overrun:1', 'test-failed'])
+
+  // The same events again, and a later pass: nothing new.
+  w.events!.push(
+    ev({ event: 'overrun', ran_s: 7300, expected_s: 3000, level: 1 }),
+    ev({ event: 'idle', idle_s: 1000, level: 1, what: 'gpu' }),
+    ev({ event: 'test-failed', first: 'another FAILED' }),
+  )
+  await clock.advance(4 * MIN)
+  expect(alerts(session, 'a1')).toHaveLength(1)
+
+  // A higher level is a new alert.
+  w.events!.push(ev({ event: 'overrun', ran_s: 15000, expected_s: 3000, level: 2 }))
+  await clock.advance(2 * MIN)
+  expect(alerts(session, 'a1')).toHaveLength(2)
+  expect(alerts(session, 'a1')[1]).toContain('it has run 5 times its expected time')
+  expect(w.notified).toHaveLength(1) // overrun level 2 raises a notification
+})
+
+test('a reported condition kept in the stored record is not alerted again after a reload', async ($, on) => {
+  const { clock, session } = world(on, { [`job:${ID}`]: tracked({ reported: ['test-failed', 'idle:1'] }) }, {
+    active: [running({ tasks: [{ name: 'test', state: 'running', host: 'desktop', test_failed: 'x FAILED', idle_s: 1000, idle_what: 'gpu' }] })],
+  })
+  await start($)
+  await clock.settle()
+  await clock.advance(2 * MIN)
+  expect(alerts(session)).toHaveLength(0)
+})
+
+test('overrun level 1 goes to an idle main without waking it; idle and test-failed wake it', async ($, on) => {
+  const { w, clock, session } = world(on, { [`job:${ID}`]: tracked({ agentId: 'gone' }) }, {
+    active: [running()],
+    idle: true,
+    events: [],
+  })
+  await start($)
+  await clock.settle()
+
+  w.events!.push(ev({ event: 'overrun', ran_s: 7200, expected_s: 3600, level: 1 }))
+  await clock.advance(2 * MIN)
+  expect(w.prompts).toHaveLength(0)
+  expect(alerts(session)).toHaveLength(1)
+  expect(w.notified).toHaveLength(0)
+
+  w.events!.push(ev({ event: 'idle', idle_s: 3700, level: 2, what: 'gpu' }))
+  await clock.advance(2 * MIN)
+  expect(w.prompts).toHaveLength(1)
+  expect(w.prompts[0]).toContain('idle for 1 h 1 min')
+  expect(w.notified).toHaveLength(1) // idle level 2 raises a notification
+
+  w.events!.push(ev({ event: 'test-failed', first: 'FAILED tests/x.rs' }))
+  await clock.advance(2 * MIN)
+  expect(w.prompts).toHaveLength(2)
+  expect(w.prompts[1]).toContain('FAILED tests/x.rs')
+  expect(w.notified).toHaveLength(1)
+})
+
+test("on a labd without run events, a job past 3x its est_h and 30 minutes raises one overrun", async ($, on) => {
+  const SHORT = '1207-134300-short-0b11'
+  const { w, clock, session } = world(
+    on,
+    { [`job:${ID}`]: tracked({}), [`job:${SHORT}`]: tracked({ id: SHORT }) },
+    { active: [running({}, { est_h: 0.25 }), row(SHORT, 'running', { started: T0 / 1000 }, { est_h: 0.05 })] },
+  )
+  await start($)
+  await clock.settle()
+
+  await clock.advance(28 * MIN) // SHORT is past 3x its 3 min, but under 30 min; ID at 28 of 45
+  expect(alerts(session)).toHaveLength(0)
+
+  await clock.advance(4 * MIN) // 32 min: SHORT alerted at the 30-minute pass
+  expect(alerts(session)).toHaveLength(1)
+  expect(alerts(session)[0]).toContain(`Job ${SHORT} has run 30 min against an expected 3 min (overrun level 1`)
+
+  await clock.advance(16 * MIN) // 48 min: ID past 45 min
+  expect(alerts(session)).toHaveLength(2)
+  expect(alerts(session)[1]).toContain(`Job ${ID} has run 46 min against an expected 15 min`)
+  expect(alerts(session)[1]).toContain('it has run 3 times its expected time')
+
+  await clock.advance(30 * MIN)
+  expect(alerts(session)).toHaveLength(2)
+  expect(w.prompts).toHaveLength(0)
+  expect(w.status.at(-1)).toBe('labd: 2 jobs · 2 over time')
+  const listed = (await $.command.run({ command: 'labd', args: '' } as never)) as { text: string }
+  expect(listed.text).toContain(`${ID}: running, ran 1 h 18 min of an expected 15 min, over time (level 1)`)
+})
+
+test('the same condition in an event and in the status fields alerts once', async ($, on) => {
+  const { w, clock, session } = world(on, { [`job:${ID}`]: tracked({}) }, { active: [running()], events: [] })
+  await start($)
+  await clock.settle()
+
+  w.active = [running({ tasks: [{ name: 'test', state: 'running', host: 'desktop', ran_s: 1500, idle_s: 1000, idle_what: 'gpu' }] })]
+  w.events!.push(ev({ event: 'idle', idle_s: 1000, level: 1, what: 'gpu' }))
+  await clock.advance(2 * MIN)
+  expect(alerts(session)).toHaveLength(1)
+  expect(alerts(session)[0]!.match(/has been idle/g)).toHaveLength(1)
+  expect(w.status.at(-1)).toBe('labd: 1 job · 1 idle on a card')
+
+  // The status fields alone (events file gone) still say level 1: nothing new.
+  w.events = undefined
+  await clock.advance(2 * MIN)
+  expect(alerts(session)).toHaveLength(1)
 })

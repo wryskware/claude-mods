@@ -6,9 +6,13 @@
 // 2. A 2-minute `$.clock.every` pass reads `lab status --json` (read-only, bounded by
 //    a timeout; a failure skips the pass) and the new lines of labd's events.jsonl,
 //    and raises an alert once per job per level: waited 20 min / 1 h / 3 h (or a
-//    labd stuck level), ended, widened. No model call anywhere.
+//    labd stuck level), ended, widened; and for a running job, once per kind and
+//    level (kept in the job's record): overrun, idle, test-failed, from labd's events
+//    or its status task fields, or, on a labd without them, the mod's own check (ran
+//    more than 3x the spec's est_h and at least 30 minutes). No model call anywhere.
 // 3. Alerts go to the submitting subagent while its loop runs, else to the main
-//    conversation; a stuck or failed one wakes an idle main session with a prompt.
+//    conversation; a stuck, failed, idle, test-failed or level-2 overrun one wakes an
+//    idle main session with a prompt.
 // 4. At a session's start, jobs an ended session of the same repository left are
 //    listed once and adopted.
 // The mod never runs a labd command that changes anything.
@@ -19,13 +23,17 @@ import type { JobView, TrackedJob } from '../types'
 import {
   KEEP_MS,
   TERMINAL,
+  RUN_EVENTS,
   alertMessage,
+  conditionFromEvent,
+  conditionsFromRow,
   endedAlert,
   isWatched,
   jobIds,
   labdLevel,
   listing,
   lostAlert,
+  newRunAlerts,
   orphanMessage,
   placementLines,
   span,
@@ -39,7 +47,7 @@ import {
   waitedMs,
   widenedAlert,
 } from './labd'
-import type { Alert, LabEvent, LabRow } from './labd'
+import type { Alert, LabEvent, LabRow, RunCondition } from './labd'
 
 const TICK_MS = 120_000
 /** A `lab status` call that takes longer is cut and the pass skipped. */
@@ -162,12 +170,16 @@ function outputOf(ran: unknown): string {
   return typeof record.text === 'string' ? record.text : ''
 }
 
-/** The new `stuck` and `widened` events for the given jobs since the last read. */
+/** The new `stuck`, `widened` and running-task (`overrun`, `idle`, `test-failed`) events for the given jobs since the last read. */
 async function readEvents(
   $: EngineInterface,
   ids: Set<string>,
-): Promise<{ stuck: Map<string, LabEvent>; widened: Map<string, LabEvent[]> }> {
-  const found = { stuck: new Map<string, LabEvent>(), widened: new Map<string, LabEvent[]>() }
+): Promise<{ stuck: Map<string, LabEvent>; widened: Map<string, LabEvent[]>; running: Map<string, LabEvent[]> }> {
+  const found = {
+    stuck: new Map<string, LabEvent>(),
+    widened: new Map<string, LabEvent[]>(),
+    running: new Map<string, LabEvent[]>(),
+  }
   try {
     const dir = await stateDir($)
     if (!dir) return found
@@ -185,7 +197,7 @@ async function readEvents(
     const whole = text.slice(0, end + 1)
     await $.state.set(offsetRef, held + new TextEncoder().encode(whole).length)
     for (const line of whole.split('\n')) {
-      if (!line.includes('"stuck"') && !line.includes('"widened"')) continue
+      if (!['"stuck"', '"widened"', ...RUN_EVENTS.map(name => `"${name}"`)].some(name => line.includes(name))) continue
       let event: LabEvent
       try {
         event = JSON.parse(line) as LabEvent
@@ -198,6 +210,8 @@ async function readEvents(
         if (!before || (event.level ?? 0) >= (before.level ?? 0)) found.stuck.set(event.job, event)
       } else if (event.event === 'widened') {
         found.widened.set(event.job, [...(found.widened.get(event.job) ?? []), event])
+      } else if (RUN_EVENTS.includes(event.event)) {
+        found.running.set(event.job, [...(found.running.get(event.job) ?? []), event])
       }
     }
   } catch {
@@ -351,7 +365,6 @@ async function pass($: EngineInterface) {
         changes.set(job.id, null)
         continue
       }
-      views.push(viewOf(row, job.id, now))
       const waited = waitedMs(row, now)
       const event = events.stuck.get(job.id)
       const level = waited !== undefined ? waitLevel(waited) : 0
@@ -361,6 +374,23 @@ async function pass($: EngineInterface) {
         alerts.push(stuckAlert(job, row, waited ?? (event?.waited_s ?? 0) * 1000, event))
         next = { ...next, waitLevel: Math.max(job.waitLevel, level), labdLevel: Math.max(job.labdLevel, labd) }
       }
+      // A running job gone wrong: events first (their text wins), then the row's fields
+      // and the est_h check; one alert per kind and level, ever, kept in the record.
+      const fromEvents = (events.running.get(job.id) ?? [])
+        .map(conditionFromEvent)
+        .filter((c): c is RunCondition => c !== undefined)
+      const conditions = [...fromEvents, ...conditionsFromRow(row, now)]
+      const run = newRunAlerts(next, row, conditions)
+      if (run.alerts.length) {
+        alerts.push(...run.alerts)
+        const failed = conditions.find(c => c.kind === 'test-failed' && c.first)
+        next = {
+          ...next,
+          reported: run.reported,
+          ...(failed?.first && !next.testFailed ? { testFailed: failed.first } : {}),
+        }
+      }
+      views.push(viewOf(row, job.id, now, next, fromEvents))
       if (next !== job) changes.set(job.id, next)
     }
 
@@ -382,7 +412,8 @@ export const register: Register = on => {
     try {
       await $.command.register({
         name: 'labd',
-        description: "List this session's labd jobs that labd-watch tracks: full ids, states, waited time and reasons",
+        description:
+          "List this session's labd jobs that labd-watch tracks: full ids, states, waited or run time, idle, over time, failed tests and reasons",
       })
     } catch {
       // Without the command the watch still runs.
@@ -498,7 +529,7 @@ export const register: Register = on => {
         const { value: views = [] } = await $.state.get(snapshotRef)
         return { text: `${listing(views)}\n(\`lab status\` did not answer; these are the states of the last check.)` }
       }
-      return { text: listing(mine.map(job => viewOf(rows.get(job.id), job.id, now))) }
+      return { text: listing(mine.map(job => viewOf(rows.get(job.id), job.id, now, job))) }
     } catch {
       return { text: 'labd-watch: could not read the tracked jobs.' }
     }

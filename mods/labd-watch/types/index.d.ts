@@ -20,6 +20,13 @@ export type TrackedJob = {
   missing: number
   /** The session it was adopted from, when it was. */
   adoptedFrom?: string
+  /**
+   * Running-job conditions already alerted, one key per kind and level: `overrun:1`,
+   * `overrun:2`, `idle:1`, `idle:2`, `test-failed`. Absent on records of 0.1.0.
+   */
+  reported?: string[]
+  /** The first failed-test line labd gave, once a `test-failed` was alerted. */
+  testFailed?: string
 }
 
 /** One tracked job as the last pass saw it: what the status line and the turn-end notice draw from. */
@@ -29,6 +36,17 @@ export type JobView = {
   /** Milliseconds it has waited without running, when it is waiting. */
   waitedMs?: number
   reason?: string
+  /** Milliseconds it has run, while it runs. */
+  ranMs?: number
+  /** Its spec's expected run time (`est_h`), ms. */
+  expectedMs?: number
+  /** Highest overrun level seen or alerted (labd's, or 1 from the mod's est_h check). */
+  overrunLevel?: number
+  /** What it is idle on now (`cpu` or `gpu`), when idle. */
+  idleWhat?: string
+  idleMs?: number
+  /** The first failed-test line ('' when labd gave none), once a test has failed. */
+  testFailed?: string
 }
 
 declare module 'claude-code' {
