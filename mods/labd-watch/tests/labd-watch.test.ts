@@ -176,6 +176,23 @@ test('a submit is recorded with its agent and answered with its state', async ($
   expect(w.status.at(-1)).toMatch(/^labd: 1 job/)
 })
 
+test('a command that only mentions a submit in quoted text, or lists older jobs, records nothing', async ($, on) => {
+  const OLD = '1207-120000-view-distance-warm-tip-40f2'
+  const { kept } = world(on, {}, {
+    active: [row(OLD, 'running', { submitted: T0 / 1000 - 300 }), row(ID, 'running', { submitted: T0 / 1000 - 300 })],
+  })
+  on('tool.call', () => ({ result: { stdout: `${OLD}\n${ID}\n`, stderr: '', interrupted: false } }))
+
+  // A commit message that says "lab submit", followed by a status listing other sessions' jobs.
+  const quoted = await $.tool.call({ tool: 'Bash', command: 'git merge x -m "lab submit refuses a whole suite" && lab status' })
+  expect(quoted.context).toBeUndefined()
+  // A real submit whose output also names jobs labd already had before the command began.
+  const real = await $.tool.call({ tool: 'Bash', command: 'lab submit job.toml; lab status' })
+  expect(real.context).toBeUndefined()
+  expect(kept.get(`job:${OLD}`)).toBeUndefined()
+  expect(kept.get(`job:${ID}`)).toBeUndefined()
+})
+
 test('a cargo-slot build and a refused spec are not recorded', async ($, on) => {
   const SLOT = '1207-135653-slot-FINE-MOVE-d02b'
   const slotSpec = { quick: true, argv: ['env', 'bash', '-c', 'cd "$SLOT_HERE"; exec "$@"', 'cargo-slot', 'cargo', 'nextest'] }

@@ -434,6 +434,12 @@ export const register: Register = on => {
 
   // 1 and 2: record a submit and answer with the job's state.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    let began = 0
+    try {
+      began = await $.clock.now()
+    } catch {
+      // Without a start time only the age limit below applies.
+    }
     const ran = await next(e)
     try {
       const kind = submitKind(e.command)
@@ -455,6 +461,8 @@ export const register: Register = on => {
         if (!row) continue // not a job labd knows: an id-shaped word, or a refused spec
         if (!isWatched(row, kind)) continue // a cargo-slot build, or a quick job some script relayed
         if (typeof row.submitted === 'number' && row.submitted < now / 1000 - OLD_ID_S) continue // an old job named in the output
+        // A job labd had before this command began was not submitted by it (5 s for clock rounding).
+        if (began && typeof row.submitted === 'number' && row.submitted < began / 1000 - 5) continue
         if (isTracked(await $.store.get(jobKey(id)))) continue
         const job: TrackedJob = {
           id,

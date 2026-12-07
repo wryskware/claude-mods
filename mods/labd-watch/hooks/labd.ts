@@ -95,7 +95,13 @@ export type Alert = {
  * Which labd submit a Bash command ran, or undefined. cargo-slot.sh alone is no submit here:
  * its quick build jobs are left out by `isWatched`, even beside a real submit.
  */
-export function submitKind(command: string): { isQuick: boolean } | undefined {
+export function submitKind(raw: string): { isQuick: boolean } | undefined {
+  // Words inside quotes and here-documents are text, not commands: a commit message or a grep
+  // pattern that says "lab submit" is no submit.
+  const command = raw
+    .replace(/<<-?\s*(['"]?)(\w+)\1[\s\S]*?\n\s*\2\b/g, ' ')
+    .replace(/'[^']*'/g, "''")
+    .replace(/"(?:[^"\\]|\\.)*"/g, '""')
   const lead = String.raw`(?:^|[\s;&|(\x60/])`
   const isQuick = new RegExp(`${lead}lab\\s+quick\\b`).test(command)
   const isSubmit =
