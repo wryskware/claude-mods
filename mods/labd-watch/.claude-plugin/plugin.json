@@ -1,0 +1,6 @@
+{
+  "name": "labd-watch",
+  "version": "0.1.0",
+  "description": "Records every labd job an agent submits through Bash, watches the queue every 2 minutes, and tells the submitting agent (or the main session) when a job is stuck or has ended.",
+  "types": "./types/index.d.ts"
+}

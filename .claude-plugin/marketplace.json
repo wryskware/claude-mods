@@ -12,6 +12,10 @@
     {
       "name": "codex-lane",
       "source": "./mods/codex-lane"
+    },
+    {
+      "name": "labd-watch",
+      "source": "./mods/labd-watch"
     }
   ]
 }
