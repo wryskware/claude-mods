@@ -39,7 +39,7 @@ notification and makes no model call. The command line and the tab work without 
 
 For one session from a clone: `claude --plugin-dir <clone>/mods/whistle`.
 
-It needs the `whistle` program: on `PATH`, or named by `WHISTLE_EXE` (its full path) in the
+It needs the `whistle` program ([wryskware/corgi-whistle](https://github.com/wryskware/corgi-whistle)): on `PATH`, or named by `WHISTLE_EXE` (its full path) in the
 environment Claude Code starts in. Without it the tools answer with an error that says so.
 
 ## Tools
