@@ -16,6 +16,10 @@
     {
       "name": "labd-watch",
       "source": "./mods/labd-watch"
+    },
+    {
+      "name": "whistle",
+      "source": "./mods/whistle"
     }
   ]
 }

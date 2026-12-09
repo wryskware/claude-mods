@@ -1,0 +1,9 @@
+{
+  "name": "whistle",
+  "version": "0.1.0",
+  "description": "Gives Claude threads native tools for Whistle, Wrysk's inbox of question cards (ask, reply, mine, withdraw), and reminds a thread once when a turn ends with a card that asked for its reply still unanswered. Needs the `whistle` program.",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "Wrysk"
+  }
+}
