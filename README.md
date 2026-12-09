@@ -6,7 +6,10 @@ Claude Code mods by Wrysk, in one marketplace.
 | --- | --- |
 | [`idle-compact`](mods/idle-compact) | Compacts a session that is at least 20% full once it has sat idle for 50 to 60 minutes, while the prompt cache is still warm. |
 | [`codex-lane`](mods/codex-lane) | Runs worker jobs on Codex in the background, with completion notifications and a `/codex` pane. Needs the `codex` CLI. |
-| [`whistle`](mods/whistle) | Native tools for Whistle, an inbox of question cards from agent threads (`whistle_ask`, `whistle_reply`, `whistle_mine`, `whistle_withdraw`), and one reminder when a turn ends with a card that asked for a reply still unanswered. Needs the `whistle` program ([corgi-whistle](https://github.com/wryskware/corgi-whistle)). |
+
+The mod for Whistle, an inbox of question cards from agent threads, lives with its program in
+[wryskware/corgi-whistle](https://github.com/wryskware/corgi-whistle) (`mod/` there), which is its own
+marketplace.
 
 ## Install
 
@@ -15,7 +18,6 @@ In any terminal session, at the prompt:
 ```
 /plugin install idle-compact --marketplace wryskware/claude-mods
 /plugin install codex-lane --marketplace wryskware/claude-mods
-/plugin install whistle --marketplace wryskware/claude-mods
 ```
 
 Answer `y` to add the marketplace, then choose the user scope so every session gets the mod.
@@ -27,7 +29,6 @@ Or from a shell:
 claude plugin marketplace add wryskware/claude-mods
 claude plugin install idle-compact@claude-mods --scope user
 claude plugin install codex-lane@claude-mods --scope user
-claude plugin install whistle@claude-mods --scope user
 ```
 
 ## Update
@@ -45,8 +46,6 @@ with no new version.
 claude plugin validate mods/idle-compact
 claude plugin test mods/idle-compact
 claude plugin validate mods/codex-lane
-claude plugin validate mods/whistle
-claude plugin test mods/whistle
 ```
 
 Each mod is one folder under `mods/`: `.claude-plugin/plugin.json`, `hooks/hooks.json` naming the
