@@ -23,23 +23,23 @@ const PRIORITIES = ['low', 'normal', 'high'] as const
 
 // ---- the tools ----
 
-export const ASK_DESCRIPTION = `File a question for Wrysk as a card in Whistle, Wrysk's inbox, and get the card's id. A question for Wrysk is filed here, not asked in your reply: Wrysk reads questions in the inbox, not in each thread. The answer comes back as a message beginning [whistle card ID].
+export const ASK_DESCRIPTION = `File a question for the user as a card in Whistle, the user's inbox, and get the card's id. A question for the user is filed here, not asked in your reply: the user reads questions in the inbox, not in each thread. The answer comes back as a message beginning [whistle card ID].
 
 kind:
 - look: a taste call: how something looks, sounds or reads
 - direction: what to build, scope, a design choice
 - approval: a go for something that cannot easily be undone
-- chore: something only Wrysk's hands can do (the one kind that may have no options)
+- chore: something only the user's hands can do (the one kind that may have no options)
 
 question: one plain sentence, readable with no other context.
-options: at most 9, each "LABEL: what Wrysk would see or get", e.g. "A: dark blue, reads as night".
+options: at most 9, each "LABEL: what the user would see or get", e.g. "A: dark blue, reads as night".
 pick and why: your own recommendation (one option's label) and one line of why; needed whenever there are options.
-priority: low, or normal (the default). high only with blocks, saying what cannot go on until Wrysk answers. An approval is always high: leave priority out.
-ships_unless: A look call is shipped and filed with ships_unless only when one revert undoes it, nothing else will be built on it before Wrysk looks, and it is not a first impression or a style other work will copy; every other question waits. With it you have already gone ahead with your pick, and Wrysk only needs to object.
+priority: low, or normal (the default). high only with blocks, saying what cannot go on until the user answers. An approval is always high: leave priority out.
+ships_unless: A look call is shipped and filed with ships_unless only when one revert undoes it, nothing else will be built on it before the user looks, and it is not a first impression or a style other work will copy; every other question waits. With it you have already gone ahead with your pick, and the user only needs to object.
 
 One topic, one card: a follow-up on a topic that already has a card is a whistle_reply on that card; a new subject is a new ask. Who is asking is taken from this session; never type it.`
 
-export const REPLY_DESCRIPTION = `Put your words on a Whistle card: your answer to Wrysk there, or a follow-up on the same topic. A message beginning [whistle card ID] came from that card. When its last line asks for a reply ("(Reply on the card, not here: ...)"), answer with this tool on that card, not in your reply text: Wrysk reads the card, not this thread. When the message says no reply is needed, reply only to come back on it; that reopens the card with its history.
+export const REPLY_DESCRIPTION = `Put your words on a Whistle card: your answer to the user there, or a follow-up on the same topic. A message beginning [whistle card ID] came from that card. When its last line asks for a reply ("(Reply on the card, not here: ...)"), answer with this tool on that card, not in your reply text: the user reads the card, not this thread. When the message says no reply is needed, reply only to come back on it; that reopens the card with its history.
 
 A follow-up on the same topic is a reply on that card; a new subject is a new whistle_ask. Only the thread a card is with can reply on it.
 text: at most 4000 characters, line breaks kept; put long detail in a file and give its path.
@@ -47,12 +47,12 @@ options, pick, why: a new set of choices, written as for whistle_ask.
 pictures: absolute paths of images.`
 
 export const MINE_DESCRIPTION =
-  "List this thread's open Whistle cards and whose turn each is. \"your turn\" means Wrysk is waiting on your whistle_reply on that card."
+  "List this thread's open Whistle cards and whose turn each is. \"your turn\" means the user is waiting on your whistle_reply on that card."
 
 export const WITHDRAW_DESCRIPTION =
-  'Take back an open Whistle card this thread filed, once the question no longer matters or Wrysk has answered it in this thread.'
+  'Take back an open Whistle card this thread filed, once the question no longer matters or the user has answered it in this thread.'
 
-const OPTION_ITEMS = { type: 'string', description: '"LABEL: what Wrysk would see or get"' }
+const OPTION_ITEMS = { type: 'string', description: '"LABEL: what the user would see or get"' }
 
 export const ASK_SCHEMA = {
   type: 'object',
@@ -236,8 +236,8 @@ export async function unanswered(host: Host, ids: string[]): Promise<string[]> {
 export function reminder(ids: string[]): string {
   if (ids.length === 1) {
     const [id] = ids
-    return `Card ${id} still has no reply from you. Wrysk's last message on it asked for one, and Wrysk reads the card, not this thread: reply with the whistle_reply tool on card ${id}. This reminder comes once.`
+    return `Card ${id} still has no reply from you. The user's last message on it asked for one, and the user reads the card, not this thread: reply with the whistle_reply tool on card ${id}. This reminder comes once.`
   }
   const list = `${ids.slice(0, -1).join(', ')} and ${ids.at(-1)}`
-  return `Cards ${list} still have no reply from you. Wrysk's last message on each asked for one, and Wrysk reads the cards, not this thread: reply with the whistle_reply tool on each. This reminder comes once.`
+  return `Cards ${list} still have no reply from you. The user's last message on each asked for one, and the user reads the cards, not this thread: reply with the whistle_reply tool on each. This reminder comes once.`
 }

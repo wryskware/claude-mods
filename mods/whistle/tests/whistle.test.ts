@@ -111,11 +111,11 @@ test('the four tools are registered, ask and reply in the prompt from the start,
   expect(Object.keys(w.tools).sort()).toEqual(['whistle_ask', 'whistle_mine', 'whistle_reply', 'whistle_withdraw'])
   expect(w.tools.whistle_ask?.isDeferred).toBe(false)
   expect(w.tools.whistle_reply?.isDeferred).toBe(false)
-  // Wrysk's line, word for word but for the flag's name.
+  // The rule, word for word but for the flag's name.
   expect(ask).toContain(
-    'A look call is shipped and filed with ships_unless only when one revert undoes it, nothing else will be built on it before Wrysk looks, and it is not a first impression or a style other work will copy; every other question waits.',
+    'A look call is shipped and filed with ships_unless only when one revert undoes it, nothing else will be built on it before the user looks, and it is not a first impression or a style other work will copy; every other question waits.',
   )
-  for (const words of ['look', 'direction', 'approval', 'chore', '"LABEL: what Wrysk would see or get"', 'high only with blocks', 'An approval is always high', 'not asked in your reply']) {
+  for (const words of ['look', 'direction', 'approval', 'chore', '"LABEL: what the user would see or get"', 'high only with blocks', 'An approval is always high', 'not asked in your reply']) {
     expect(ask).toContain(words)
   }
   expect(reply).toContain('[whistle card ID]')
@@ -169,7 +169,7 @@ test('whistle_reply sends the text on standard input, and refuses an id that is 
   const text = '--looks fine\nsecond line'
   const ran = await $.tool.call({ tool: 'mcp__whistle__whistle_reply', id: CARD, text })
   expect(ran.deny).toBeUndefined()
-  expect(String(ran.result)).toContain(`Replied on card ${CARD}. It is Wrysk's turn`)
+  expect(String(ran.result)).toContain(`Replied on card ${CARD}. It is the user's turn`)
   expect(w.runs[0]?.argv).toEqual([EXE, 'reply', CARD, '--stdin'])
   expect(w.runs[0]?.stdin).toBe(text)
 
@@ -209,7 +209,7 @@ test('a card left with no reply is named to the agent once, after the turn, and 
   await clock.settle()
   expect(shows(w).map(r => r.argv.slice(1))).toEqual([['show', CARD, '--json']])
   expect(reminders(w)).toEqual([
-    `Card ${CARD} still has no reply from you. Wrysk's last message on it asked for one, and Wrysk reads the card, not this thread: reply with the whistle_reply tool on card ${CARD}. This reminder comes once.`,
+    `Card ${CARD} still has no reply from you. The user's last message on it asked for one, and the user reads the card, not this thread: reply with the whistle_reply tool on card ${CARD}. This reminder comes once.`,
   ])
 
   // The reminder's own turn ends with still no reply: no second reminder, no second look.
@@ -277,7 +277,7 @@ test('an interrupted turn, a subagent’s turn and a missing program say nothing
   await idle($)
   expect(shows(w)).toHaveLength(0)
 
-  // Wrysk interrupts the turn: the card is dropped unlooked-at.
+  // The user interrupts the turn: the card is dropped unlooked-at.
   await endTurn($, 'aborted')
   await idle($)
   await clock.settle()

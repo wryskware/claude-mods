@@ -1,15 +1,15 @@
 # whistle
 
-A Claude Code mod for Whistle, Wrysk's inbox for agent threads. An agent files a question for Wrysk
-as a card, Wrysk answers it in a terminal tab, and the card can hold a back-and-forth. This mod gives
+A Claude Code mod for Whistle, an inbox for agent threads. An agent files a question for the user
+as a card, the user answers it in a terminal tab, and the card can hold a back-and-forth. This mod gives
 Claude threads native tools for it, so no project needs a paragraph in its agent rules, and checks at
 the end of a turn that a card which asked for a reply got one.
 
 - **`whistle_ask`**: files a question as a card and answers its id. Its description carries the
-  rules: a question for Wrysk is filed, not asked in chat; the four kinds (look, direction,
-  approval, chore); options written `"LABEL: what Wrysk would see or get"`; the pick and its why;
-  priority (high only with what it blocks, an approval always high); and Wrysk's line on when a look
-  call may ship unless Wrysk objects.
+  rules: a question for the user is filed, not asked in chat; the four kinds (look, direction,
+  approval, chore); options written `"LABEL: what the user would see or get"`; the pick and its why;
+  priority (high only with what it blocks, an approval always high); and the rule on when a look
+  call may ship unless the user objects.
 - **`whistle_reply`**: puts the agent's words on a card. A message beginning `[whistle card ID]`
   came from that card, and when its last line asks for a reply it is answered here, on that card. A
   follow-up on the same topic is a reply; a new subject is a new ask.
@@ -18,9 +18,9 @@ the end of a turn that a card which asked for a reply got one.
 - **The end-of-turn check**: when a card's message that wants a reply (its last line starts
   `(Reply on the card`) reaches the main conversation, the card is remembered. Once that turn has
   ended and the session is idle, the mod runs `whistle show ID --json`. If the card is still open and
-  no agent message is newer than Wrysk's last, the agent is told once, by a prompt from the mod:
+  no agent message is newer than the user's last, the agent is told once, by a prompt from the mod:
 
-  > Card ID still has no reply from you. Wrysk's last message on it asked for one, and Wrysk reads the
+  > Card ID still has no reply from you. The user's last message on it asked for one, and the user reads the
   > card, not this thread: reply with the whistle_reply tool on card ID. This reminder comes once.
 
   The card is then forgotten, so the next turn ends whatever happens. A card resolved or withdrawn

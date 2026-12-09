@@ -101,14 +101,14 @@ export const register: Register = on => {
       inputSchema: MINE_SCHEMA,
       isReadOnly: true,
       title: 'Whistle mine',
-      searchHint: "this thread's open Whistle cards for Wrysk",
+      searchHint: "this thread's open Whistle cards for the user",
     })
     await $.tool.register({
       name: 'whistle_withdraw',
       description: WITHDRAW_DESCRIPTION,
       inputSchema: WITHDRAW_SCHEMA,
       title: 'Whistle withdraw',
-      searchHint: 'take back a Whistle card for Wrysk',
+      searchHint: 'take back a Whistle card for the user',
     })
     return next(e)
   })
@@ -118,7 +118,7 @@ export const register: Register = on => {
     const filed = await runWhistle($, askArgs(e as unknown as AskInput))
     if (!filed.ok) return { deny: filed.error }
     return {
-      result: `Filed card ${filed.out}. Wrysk's answer comes as a message beginning [whistle card ${filed.out}]; don't wait for it.`,
+      result: `Filed card ${filed.out}. The user's answer comes as a message beginning [whistle card ${filed.out}]; don't wait for it.`,
     }
   }).catch(failed)
 
@@ -130,7 +130,7 @@ export const register: Register = on => {
     if (!replied.ok) return { deny: replied.error }
     const reopened = replied.out.includes('(reopened)') ? ', which opened it again' : ''
     return {
-      result: `Replied on card ${input.id}${reopened}. It is Wrysk's turn; the answer comes as a message beginning [whistle card ${input.id}].`,
+      result: `Replied on card ${input.id}${reopened}. It is the user's turn; the answer comes as a message beginning [whistle card ${input.id}].`,
     }
   }).catch(failed)
 
