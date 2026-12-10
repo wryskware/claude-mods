@@ -7,8 +7,10 @@ on Claude.
 - **`dispatch`**: the model hands Codex a self-contained brief and gets a job id back at once.
   The job runs detached (`setsid codex exec`), so reloading the mod or restarting Claude Code
   doesn't kill it.
-- **Completion**: when the job finishes, its final report arrives as a new message and wakes an
-  idle session, like a finished background agent's notification. Nothing polls.
+- **Completion**: when the job finishes, its final report reaches the model at once. If Claude
+  is mid-turn, it rides as context on the next tool result (a plugin's prompt would otherwise
+  wait in the queue until the turn ends); if the session is idle, it arrives as a new message
+  and wakes it, like a finished background agent's notification. Nothing polls.
 - **`result` / `cancel`**: read a job's full report, or kill its whole process tree.
 - **`/codex`**: a pane listing this session's Codex jobs next to its Claude subagents. The status
   line shows `codex ▸ N running`.
@@ -34,9 +36,9 @@ Antigravity engine also needs `agy` (logged in) and `bwrap` (Linux).
 | `brief` | The self-contained task. Codex sees none of the conversation. |
 | `description` | A 3–5 word label for the pane and the notification. |
 | `engine` | `codex` (default) or `antigravity`. |
-| `effort` | Codex: `low`, `medium`, `high`, `xhigh`. Antigravity: `low`, `medium`, `high`. |
+| `effort` | Codex: `low`, `medium`, `high`, `xhigh`, `max` (checked against the model's supported levels). Antigravity: `low`, `medium`, `high`, `xhigh` (checked against the variants `agy models` lists). |
 | `cwd` | Working directory; defaults to the session's. |
-| `model` | Codex: defaults to your `~/.codex/config.toml`. Antigravity: `gemini-3.8-flash` (default) or `gemini-4-argon`; the effort picks the variant (`gemini-4-argon-high`). |
+| `model` | Codex: a family name — `sol` (default) or `astra`, also `terra`, `luna` — resolved at dispatch to the newest listed `gpt-<version>-<family>` in Codex's own catalog (`~/.codex/models_cache.json`, refreshed by the CLI each run), so new releases are picked up without a mod update; a full slug (`gpt-6.2-sol`) pins one version. Antigravity: a Gemini family — `hydrogen` (default, fast), `neon` (mid) or `carbon` (strongest), also `argon`, `flash` — resolved to the newest listed `gemini-<version>-<family>` from `agy models` (cached 10 minutes); a full id (`gemini-4-neon`) pins one. The effort picks the variant (`gemini-4-neon-high`). |
 | `worktree` | Codex only: `true` runs it in a separate git worktree (`codex exec --worktree`). |
 
 Antigravity jobs run `agy -p <brief> --output-format json --dangerously-skip-permissions` and
@@ -62,6 +64,28 @@ If `ai-usagebar` is installed, the mod adds one line of Claude and Codex
 most every 5 minutes, so the line also counts the spawns made since the sample was taken. The
 mod reports the numbers and the model chooses the lane, by your rules. Without `ai-usagebar` the
 line is left out.
+
+## Routing rule
+
+The quota numbers cannot show what you know: a reset that is coming, a lane to burn before it, a
+lane to spare. `/route` pins a temporary rule above the quota line, in every session on the
+machine, until its end time:
+
+```
+/route 4h Codex resets at 18:00: send everything that fits Sol or Astra to Codex, whatever its pace
+/route until 18:00 Keep Claude spawns to Opus medium or below; the 5h window is nearly spent
+/route            shows the rule in force
+/route clear      ends it now
+```
+
+The time is `90m`, `4h`, `2h30m`, `1d` (7 days at most) or a clock time like `18:00`, and a rule
+without one is refused. Each session, running or idle, picks the rule up within seconds. The
+model reads it once at its next tool call, then with every prompt and after every `Agent` or
+`dispatch` call, as a line that says it is the user's, how long it has left, and that it decides
+the lane only where the work fits. Subagents read it the same way. While a rule is in force each
+session's status line shows `temp routing rule active until 18:00 (2h55m left)`. When the rule
+ends or is cleared, the status goes and each model is told once that it is over. The rule is one file, `~/.cache/codex-lane/routing-rule.json`, so a script can set it
+too. Setting a rule replaces the one before.
 
 ## Per-workspace sandbox
 

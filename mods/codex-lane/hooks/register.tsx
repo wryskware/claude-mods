@@ -4,7 +4,8 @@
 // background Agent. The job runs detached (`setsid`), outside this module, so a
 // reload or a restart never kills it; everything it writes lands in
 // ~/.cache/codex-lane/<id>/. A 5s timer watches for the DONE marker and, when it
-// appears, submits the final report as a prompt, which wakes an idle session the
+// appears, hands the final report to the model: mid-turn as context on the main
+// loop's next tool result, otherwise as a prompt, which wakes an idle session the
 // way a finished background agent's notification does. The disk is the source of
 // truth: after a reload the timer picks the jobs up again from there.
 
@@ -12,7 +13,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { AgentRow, DispatchInput, JobView } from '../types'
-import { applyQuotaReport, countSpawn, endQuotaRefresh, quotaLine, startQuotaRefresh } from './quota'
+import { applyClaudeSessions, applyQuotaReport, applyRoutingRule, countSpawn, endQuotaRefresh, laneContext, parseRoute, routingBadge, routingNews, routingStatus, startQuotaRefresh } from './quota'
 
 const PLUGIN = 'codex-lane'
 const PANE = 'codex-lane'
@@ -29,10 +30,15 @@ const ENGINE_NAME: Record<Engine, string> = { codex: 'Codex', antigravity: 'Anti
 
 /** Reasoning efforts. Codex takes `model_reasoning_effort`; agy models carry the effort in their id. */
 const EFFORTS: Record<Engine, string[]> = {
-  codex: ['low', 'medium', 'high', 'xhigh'],
-  antigravity: ['low', 'medium', 'high'],
+  codex: ['low', 'medium', 'high', 'xhigh', 'max'],
+  antigravity: ['low', 'medium', 'high', 'xhigh'],
 }
-const AGY_DEFAULT_MODEL = 'gemini-3.8-flash'
+/** Codex model family used when `model` is omitted; resolved to its newest version. */
+const CODEX_DEFAULT_FAMILY = 'sol'
+/** Gemini family used when `model` is omitted; resolved to its newest version from `agy models`. */
+const AGY_DEFAULT_FAMILY = 'hydrogen'
+/** `agy models` takes ~2s and goes to the network; reuse its listing for this long. */
+const AGY_MODELS_TTL_MS = 10 * 60_000
 /** agy takes the prompt as an argument, and Linux caps one argument at 128 KiB. */
 const AGY_BRIEF_LIMIT = 100_000
 /** Antigravity's own state, writable inside its sandbox. */
@@ -92,6 +98,111 @@ async function readText($: EngineInterface, path: string): Promise<string | unde
   return $.fs.read(path).catch(() => undefined)
 }
 
+type CachedModel = { slug: string; visibility?: string; supported_reasoning_levels?: { effort: string }[] }
+
+/** Version of a `gpt-<version>-<family>` slug as numbers, e.g. gpt-6.2-sol → [6, 2]. */
+function slugParts(slug: string): { version: number[]; family: string } | undefined {
+  const [, version, family] = /^gpt-(\d+(?:\.\d+)*)-([a-z]+)$/.exec(slug) ?? []
+  return version && family ? { version: version.split('.').map(Number), family } : undefined
+}
+
+function newer(a: number[], b: number[]): boolean {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0)
+  }
+  return false
+}
+
+/**
+ * Resolves a Codex `model`: a family name (`sol`, `astra`, …) becomes the newest
+ * listed `gpt-<version>-<family>` in Codex's own catalog (~/.codex/models_cache.json,
+ * which the CLI refreshes on every run); a full slug passes through. Returns the
+ * catalog entry when there is one, so the effort can be checked against it.
+ */
+async function resolveCodexModel(
+  $: EngineInterface,
+  requested: string,
+): Promise<{ slug: string; entry?: CachedModel } | { error: string }> {
+  const home = (await $.process.run(['printenv', 'HOME'])).stdout.trim()
+  let models: CachedModel[] = []
+  try {
+    models = (JSON.parse((await readText($, `${home}/.codex/models_cache.json`)) ?? '{}').models ?? []) as CachedModel[]
+  } catch {
+    // Unreadable catalog: full slugs still pass through below.
+  }
+  const exact = models.find(m => m.slug === requested)
+  if (exact || requested.includes('-')) return { slug: requested, entry: exact }
+
+  let best: { entry: CachedModel; version: number[] } | undefined
+  for (const entry of models) {
+    const parts = slugParts(entry.slug)
+    if (!parts || parts.family !== requested || entry.visibility === 'hide') continue
+    if (!best || newer(parts.version, best.version)) best = { entry, version: parts.version }
+  }
+  if (best) return { slug: best.entry.slug, entry: best.entry }
+  const families = [...new Set(models.flatMap(m => slugParts(m.slug)?.family ?? []))]
+  return {
+    error: models.length
+      ? `No Codex model family "${requested}"; known families: ${families.join(', ')} (or pass a full slug).`
+      : `Codex's model catalog (~/.codex/models_cache.json) is missing or unreadable, so "${requested}" can't be resolved; pass a full slug such as gpt-6.2-sol, or run codex once to refresh it.`,
+  }
+}
+
+let agyModels: { at: number; ids: string[] } | undefined
+
+/** Model ids from `agy models` (`<id>\t<name>` lines), cached; empty when agy can't list them. */
+async function listAgyModels($: EngineInterface): Promise<string[]> {
+  if (agyModels && Date.now() - agyModels.at < AGY_MODELS_TTL_MS) return agyModels.ids
+  const out = await $.process.run(['timeout', '20', 'agy', 'models'])
+  const ids = out.exitCode === 0 ? out.stdout.split('\n').flatMap(l => /^(\S+)\t/.exec(l)?.[1] ?? []) : []
+  if (ids.length) agyModels = { at: Date.now(), ids }
+  return ids
+}
+
+/**
+ * Resolves an Antigravity model to the id agy takes. agy ids carry the effort as
+ * a suffix (`gemini-4-neon-high`). A family name (`hydrogen`, `neon`, `carbon`,
+ * `flash`, …) becomes the newest listed `gemini-<version>-<family>`; a full id,
+ * with or without its effort suffix, is used as is. The effort is checked against
+ * the variants agy lists for that model.
+ */
+async function resolveAgyModel(
+  $: EngineInterface,
+  requested: string,
+  effort: string,
+): Promise<{ model: string } | { error: string }> {
+  const ids = await listAgyModels($)
+  const variants = new Map<string, string[]>()
+  for (const id of ids) {
+    const [, base, level] = /^(.+)-(low|medium|high|xhigh|max)$/.exec(id) ?? []
+    if (base && level) variants.set(base, [...(variants.get(base) ?? []), level])
+  }
+
+  let base = requested.replace(/-(low|medium|high|xhigh|max)$/, '')
+  if (!requested.includes('-')) {
+    let best: { base: string; version: number[] } | undefined
+    for (const b of variants.keys()) {
+      const [, version, family] = /^gemini-(\d+(?:\.\d+)*)-([a-z]+)$/.exec(b) ?? []
+      if (!version || family !== requested) continue
+      const v = version.split('.').map(Number)
+      if (!best || newer(v, best.version)) best = { base: b, version: v }
+    }
+    if (!best) {
+      const families = [...new Set([...variants.keys()].flatMap(b => /^gemini-[\d.]+-([a-z]+)$/.exec(b)?.[1] ?? []))]
+      return {
+        error: ids.length
+          ? `No Gemini model family "${requested}" in \`agy models\`; known families: ${families.join(', ')} (or pass a full id).`
+          : `\`agy models\` failed, so "${requested}" can't be resolved; pass a full id such as gemini-4-hydrogen.`,
+      }
+    }
+    base = best.base
+  }
+
+  const levels = variants.get(base)
+  if (levels && !levels.includes(effort)) return { error: `${base} doesn't take effort "${effort}"; it takes ${levels.join(', ')}.` }
+  return { model: `${base}-${effort}` }
+}
+
 function engineOf(meta: Meta): Engine {
   return meta.engine ?? 'codex'
 }
@@ -106,7 +217,7 @@ async function writeAgyReport($: EngineInterface, dir: string) {
     const head = out.status && out.status !== 'SUCCESS' ? `(Antigravity status ${out.status})\n\n` : ''
     await $.fs.write(`${dir}/last.md`, `${head}${out.response ?? ''}`)
   } catch {
-    // Not JSON (agy failed before replying): notify falls back to stderr.
+    // Not JSON (agy failed before replying): the report falls back to stderr.
   }
 }
 
@@ -130,7 +241,40 @@ function statusOf(exit: string): JobView['status'] {
   return exit === '0' ? 'done' : 'failed'
 }
 
-async function notify($: EngineInterface, meta: Meta, dir: string, view: JobView) {
+/**
+ * Finished jobs' reports not yet handed to the model, by job id. A plugin's
+ * `$.prompt.submit` only runs once the session is idle, so a report submitted
+ * mid-turn would sit queued until the turn ends. Instead, while the main loop
+ * is in a turn, reports ride as context on its next tool result; when it's idle
+ * (or the turn ends with reports still waiting) they're submitted as a prompt.
+ * The `notified` marker is written only on delivery, so after a reload the tick
+ * re-queues anything that hadn't reached the model.
+ */
+const pending = new Map<string, string>()
+/** True between the main loop's `turn.start` and `turn.complete`. */
+let turnRunning = false
+
+/** Empties the queue (synchronously, so two callers never deliver one report twice) and marks each delivered. */
+async function takePending($: EngineInterface): Promise<string[]> {
+  const taken = [...pending]
+  pending.clear()
+  const base = await jobsRoot($)
+  for (const [id] of taken) await $.fs.write(`${base}/${id}/notified`, '')
+  return taken.map(([, text]) => text)
+}
+
+async function submitPending($: EngineInterface) {
+  const texts = await takePending($)
+  if (texts.length) void $.prompt.submit({ text: texts.join('\n\n---\n\n') })
+}
+
+async function queueReport($: EngineInterface, meta: Meta, dir: string, view: JobView) {
+  if (pending.has(meta.id)) return
+  pending.set(meta.id, await reportText($, meta, dir, view))
+  if (!turnRunning) await submitPending($)
+}
+
+async function reportText($: EngineInterface, meta: Meta, dir: string, view: JobView): Promise<string> {
   const report = (await readText($, `${dir}/last.md`))?.trim() ?? ''
   const parts = [
     `[codex-lane] ${ENGINE_NAME[engineOf(meta)]} job ${meta.id} (${meta.description}) ${view.status} after ${duration(
@@ -146,7 +290,7 @@ async function notify($: EngineInterface, meta: Meta, dir: string, view: JobView
     parts.push(`No final report. stderr tail:\n${stderr.slice(-4000) || '(empty)'}`)
   }
   parts.push(`Logs: ${dir}/ (events.jsonl, stderr.log, last.md)`)
-  void $.prompt.submit({ text: parts.join('\n\n') })
+  return parts.join('\n\n')
 }
 
 /** Asks ai-usagebar for a new quota sample when the last one is stale. */
@@ -162,8 +306,19 @@ async function refreshQuota($: EngineInterface) {
   }
 }
 
+/** The routing rule is one file for every session on the machine (see quota.ts). */
+async function rulePath($: EngineInterface): Promise<string> {
+  return `${await jobsRoot($)}/routing-rule.json`
+}
+
 async function tick($: EngineInterface) {
   void refreshQuota($)
+  void rulePath($).then(async path => applyRoutingRule(await readText($, path))).catch(() => {})
+  void jobsRoot($).then(async base => {
+    const dir = `${base}/../cc-usage/claude-sessions`
+    const files = (await $.fs.list(dir).catch(() => [])).filter(e => e.kind !== 'dir' && e.name.endsWith('.json'))
+    applyClaudeSessions(await Promise.all(files.map(e => readText($, `${dir}/${e.name}`))))
+  }).catch(() => {})
   if (ticking) return
   ticking = true
   try {
@@ -211,10 +366,7 @@ async function tick($: EngineInterface) {
         view.endedAt = (await $.fs.stat(`${dir}/DONE`)).mtimeMs
         finished.set(meta.id, view)
         if (view.engine === 'antigravity') await writeAgyReport($, dir)
-        if (!(await $.fs.exists(`${dir}/notified`))) {
-          await $.fs.write(`${dir}/notified`, '')
-          await notify($, meta, dir, view)
-        }
+        if (!(await $.fs.exists(`${dir}/notified`))) await queueReport($, meta, dir, view)
       }
       views.push(view)
     }
@@ -224,7 +376,8 @@ async function tick($: EngineInterface) {
       const n = views.filter(v => v.engine === engine && v.status === 'running').length
       return n ? `${engine === 'codex' ? 'codex' : 'agy'} ▸ ${n} running` : undefined
     }).filter(Boolean)
-    $.ui.status(running.length ? running.join(' · ') : undefined)
+    const status = [routingBadge(), ...running].filter(Boolean)
+    $.ui.status(status.length ? status.join(' · ') : undefined)
 
     const agents = (await $.agent.list()).map(a => ({
       id: a.id,
@@ -252,8 +405,10 @@ async function dispatchAgy(
   job: { id: string; dir: string; cwd: string; config: WorkspaceConfig },
 ) {
   const { id, dir, cwd, config } = job
-  const model = `${(input.model ?? AGY_DEFAULT_MODEL).replace(/-(low|medium|high)$/, '')}-${input.effort}`
-  const agy = ['agy', '--model', model, '--output-format', 'json', '--dangerously-skip-permissions']
+  const resolved = await resolveAgyModel($, input.model ?? AGY_DEFAULT_FAMILY, input.effort)
+  if ('error' in resolved) return { deny: resolved.error }
+  const { model } = resolved
+  const agy =['agy', '--model', model, '--output-format', 'json', '--dangerously-skip-permissions']
 
   const sandbox = config.sandbox ?? 'workspace-write'
   if (sandbox === 'read-only') return { deny: 'Antigravity has no read-only mode here; use codex for read-only work.' }
@@ -298,9 +453,9 @@ async function dispatchAgy(
   void tick($)
 
   countSpawn('agy')
-  const quota = quotaLine()
+  const lanes = laneContext()
   return {
-    ...(quota ? { context: [quota] } : {}),
+    ...(lanes.length ? { context: lanes } : {}),
     result: `Started Antigravity job ${id} (${model}; ${sandbox === 'danger-full-access' ? sandbox : 'bwrap workspace-write, network on'}) in ${cwd}. Its report arrives as a message when it finishes; don't poll. Logs: ${dir}/`,
   }
 }
@@ -312,8 +467,8 @@ Returns a job id at once. When the job finishes, its final report arrives as a n
 \`brief\` must be self-contained, exactly as for an Agent worker: objective, deliverable, relevant files, constraints, decision authority, verification method, return format. Codex sees none of this conversation.
 
 \`engine\`: \`codex\` (default) or \`antigravity\`.
-- Codex: \`model\` defaults to ~/.codex/config.toml; \`effort\` is low, medium, high or xhigh. Set \`worktree: true\` to run it in a separate git worktree.
-- Antigravity: \`model\` is \`gemini-3.8-flash\` (default) or \`gemini-4-argon\` (any \`agy models\` id works); \`effort\` is low, medium or high and picks the model's effort variant. No \`worktree\`. The brief must be under 100k characters.
+- Codex: \`model\` is a family, resolved to its newest version from Codex's model catalog: \`sol\` (default; fast, go-to coding model) or \`astra\` (most capable, for complex work); \`terra\` and \`luna\` also resolve, and a full slug such as \`gpt-6.2-sol\` pins one. \`effort\` is low, medium, high, xhigh or max. Set \`worktree: true\` to run it in a separate git worktree.
+- Antigravity: \`model\` is a Gemini family, resolved to its newest version from \`agy models\`: \`hydrogen\` (default; fast, everyday execution), \`neon\` (mid-tier, complex high-frequency work) or \`carbon\` (strongest, hardest long-horizon jobs); \`argon\` and \`flash\` also resolve, and a full id such as \`gemini-4-neon\` pins one. \`effort\` is low, medium, high or xhigh and picks the model's effort variant (not every model has xhigh). No \`worktree\`. The brief must be under 100k characters.
 
 It runs in \`cwd\` (default: the session's) under a workspace-write sandbox (for Antigravity: bubblewrap, filesystem read-only except \`cwd\`, its git dir and agy's own state; network on), unless that workspace's .claude/codex-lane.json says otherwise.`
 
@@ -330,7 +485,10 @@ export const register: Register = on => {
           engine: { type: 'string', enum: ENGINES, description: 'codex (default) or antigravity.' },
           effort: { type: 'string', enum: EFFORTS.codex },
           cwd: { type: 'string', description: 'Absolute working directory; default the session cwd.' },
-          model: { type: 'string', description: 'Model override; omit for the engine default.' },
+          model: {
+            type: 'string',
+            description: 'Codex: a family (sol, astra) for its newest version, or a full slug; Antigravity: an agy model id. Omit for the engine default.',
+          },
           worktree: { type: 'boolean', description: 'Run in a separate git worktree.' },
         },
         required: ['brief', 'description', 'effort'],
@@ -348,6 +506,13 @@ export const register: Register = on => {
       inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
     })
     await $.command.register({ name: 'codex', description: 'Show Codex and Antigravity jobs and Claude subagents in a pane' })
+
+    await $.command.register({
+      name: 'route',
+      description: 'Set a temporary routing rule every session reads beside the quota line',
+      argumentHint: '<4h | 18:00> <rule> | clear',
+      immediate: true,
+    })
 
     $.clock.every(TICK_MS, () => tick($))
     void tick($)
@@ -380,6 +545,14 @@ export const register: Register = on => {
 
     if (engine === 'antigravity') return dispatchAgy($, input, { id, dir, cwd, config })
 
+    const resolved = await resolveCodexModel($, input.model ?? CODEX_DEFAULT_FAMILY)
+    if ('error' in resolved) return { deny: resolved.error }
+    const model = resolved.slug
+    const levels = resolved.entry?.supported_reasoning_levels?.map(l => l.effort)
+    if (levels && !levels.includes(effort)) {
+      return { deny: `${model} doesn't take effort "${effort}"; it takes ${levels.join(', ')}.` }
+    }
+
     const args = [
       '--json',
       '--skip-git-repo-check',
@@ -388,7 +561,7 @@ export const register: Register = on => {
       '-s', config.sandbox ?? 'workspace-write',
       '-c', `model_reasoning_effort="${effort}"`,
     ]
-    if (input.model) args.push('-m', input.model)
+    args.push('-m', model)
     if (config.network) args.push('-c', 'sandbox_workspace_write.network_access=true')
     for (const extra of config.addDirs ?? []) args.push('--add-dir', extra)
     if (input.worktree) args.push('--worktree')
@@ -399,7 +572,7 @@ export const register: Register = on => {
       session: await $.session.id(),
       description: input.description,
       effort,
-      model: input.model,
+      model,
       cwd,
       startedAt: Date.now(),
       args,
@@ -415,10 +588,10 @@ export const register: Register = on => {
 
     const sandbox = [config.sandbox ?? 'workspace-write', config.network && 'network on'].filter(Boolean).join(', ')
     countSpawn('codex')
-    const quota = quotaLine()
+    const lanes = laneContext()
     return {
-      ...(quota ? { context: [quota] } : {}),
-      result: `Started Codex job ${id} (effort ${effort}${input.model ? `, ${input.model}` : ''}; ${sandbox}${input.worktree ? ', own worktree' : ''}) in ${cwd}. Its report arrives as a message when it finishes; don't poll. Logs: ${dir}/`,
+      ...(lanes.length ? { context: lanes } : {}),
+      result: `Started Codex job ${id} (${model}, effort ${effort}; ${sandbox}${input.worktree ? ', own worktree' : ''}) in ${cwd}. Its report arrives as a message when it finishes; don't poll. Logs: ${dir}/`,
     }
   })
 
@@ -452,16 +625,62 @@ export const register: Register = on => {
   // The quota line rides beside each prompt and after each spawn, so the model
   // can choose a lane with no call of its own.
   on('prompt.submit', ($, e, next) => {
-    const quota = quotaLine()
-    return next(quota ? { ...e, context: [...(e.context ?? []), quota] } : e)
+    const lanes = laneContext()
+    return next(lanes.length ? { ...e, context: [...(e.context ?? []), ...lanes] } : e)
   })
 
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
     const ran = await next(e)
     if (ran.deny !== undefined) return ran
     countSpawn('claude')
-    const quota = quotaLine()
-    return quota ? { ...ran, context: [...(ran.context ?? []), quota] } : ran
+    const lanes = laneContext(e.agentId ?? 'main')
+    return lanes.length ? { ...ran, context: [...(ran.context ?? []), ...lanes] } : ran
+  })
+
+  // Report delivery (see `pending`). A subagent's run raises no turn.start, and
+  // its turn.complete and tool calls carry its agentId, so only the main loop counts.
+  on('turn.start', ($, e, next) => {
+    turnRunning = true
+    return next(e)
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    const ended = await next(e)
+    if (!e.agentId) {
+      turnRunning = false
+      await submitPending($)
+    }
+    return ended
+  })
+
+  on('tool.call', async ($, e, next) => {
+    const ran = await next(e)
+    if (ran.deny !== undefined) return ran
+    // A routing rule set or ended since this loop last read it (an Agent call carries it already).
+    const news = e.tool === 'Agent' ? undefined : routingNews(e.agentId ?? 'main')
+    const reports = !e.agentId && pending.size ? await takePending($) : []
+    const extra = [...(news ? [news] : []), ...reports]
+    return extra.length ? { ...ran, context: [...(ran.context ?? []), ...extra] } : ran
+  })
+
+  // `/route`: sets, shows or ends the routing rule. This session takes it at once;
+  // the others read the file on their next tick.
+  on('command.run', { command: 'route' }, async ($, e) => {
+    const typed = parseRoute(e.args, Date.now())
+    if (typed.kind === 'error') return { text: typed.text, isTextDisplayOnly: true }
+    if (typed.kind !== 'show') {
+      const text = typed.kind === 'set' ? JSON.stringify(typed.rule, null, 2) : '{}'
+      await $.fs.write(await rulePath($), text)
+      applyRoutingRule(text)
+      void tick($)
+    }
+    const status = routingStatus()
+    return {
+      text: typed.kind === 'clear' ? 'Routing rule ended. Each session is told at its next tool call or prompt.'
+        : typed.kind === 'set' ? `${status}\nEvery session reads it at its next tool call or prompt, and again at each spawn.`
+        : status,
+      isTextDisplayOnly: true,
+    }
   })
 
   on('command.run', { command: 'codex' }, async $ => {

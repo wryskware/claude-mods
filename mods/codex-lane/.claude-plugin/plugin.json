@@ -1,6 +1,6 @@
 {
   "name": "codex-lane",
-  "version": "0.2.0",
+  "version": "0.6.0",
   "description": "Run worker jobs on Codex or Antigravity (Gemini) in the background, with completion notifications and a jobs pane",
   "types": "./types/index.d.ts",
   "author": {
